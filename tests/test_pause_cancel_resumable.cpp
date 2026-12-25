@@ -26,6 +26,26 @@ namespace {
 		return static_cast<bool>(in);
 	}
 
+	// Pauses the token as soon as the first chunk has been fully delivered.
+	class PauseAfterFirstChunk final : public dlm::IHttpClient {
+	public:
+		PauseAfterFirstChunk(dlm::IHttpClient& inner, dlm::CancelToken& token)
+			: inner_(inner), token_(token) {}
+
+		dlm::HttpResponse perform(const dlm::HttpRequest& request, const dlm::WriteCallback& onData,
+		                          const dlm::CancelToken* cancelToken = nullptr) override {
+			const dlm::HttpResponse response = inner_.perform(request, onData, cancelToken);
+			if (request.headers.at("Range") != "bytes=0-0") {
+				token_.pause();
+			}
+			return response;
+		}
+
+	private:
+		dlm::IHttpClient& inner_;
+		dlm::CancelToken& token_;
+	};
+
 	std::string makeBody(std::size_t size) {
 		std::string body(size, '\n');
 		for (std::size_t i = 0; i < size; i++) {
@@ -51,9 +71,12 @@ int main() {
 	dlm::Downloader downloader(fakeClient);
 	dlm::CancelToken token;
 
-	// After a short delay, pause the download right in the middle of it.
+	// Pause once a chunk request has started (request 1 is the probe), so
+	// the pause lands mid-download however slow the machine is.
 	std::thread pauser([&] {
-		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		while (fakeClient.rangeRequestCount.load() < 2) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
 		token.pause();
 	});
 
@@ -75,6 +98,45 @@ int main() {
 	assert(!fileExists(metaPath)); // the meta file is removed after successful completion
 
 	std::remove(outputPath.c_str());
+
+	// A pause between chunks: the remaining chunks are skipped, none fails.
+	// That must not be reported as a success with an incomplete file.
+	{
+		dlm_test::FakeHttpClient inner(body);
+		dlm::CancelToken pauseToken;
+		PauseAfterFirstChunk client(inner, pauseToken);
+		dlm::Downloader d(client);
+
+		const dlm::DownloadResult parallel =
+			d.downloadParallel(url, outputPath, chunkSize, 1, &pauseToken);
+		assert(!parallel.success);
+		std::remove(outputPath.c_str());
+
+		pauseToken.resume();
+		const dlm::DownloadResult partial =
+			d.downloadResumable(url, outputPath, chunkSize, 1, &pauseToken);
+		assert(!partial.success);
+		assert(partial.error == "download paused");
+		assert(partial.bytesWritten == chunkSize);
+		assert(fileExists(metaPath));
+
+		// Still paused, so the probe itself is aborted: the progress must
+		// survive instead of the file being downloaded again from scratch.
+		dlm_test::FakeHttpClient piecewise(body, /*acceptRanges=*/true, /*writeChunkSize=*/50);
+		dlm::Downloader d2(piecewise);
+		const dlm::DownloadResult stillPaused =
+			d2.downloadResumable(url, outputPath, chunkSize, 1, &pauseToken);
+		assert(!stillPaused.success);
+		assert(fileExists(metaPath));
+
+		pauseToken.resume();
+		const dlm::DownloadResult finished =
+			d2.downloadResumable(url, outputPath, chunkSize, 4, &pauseToken);
+		assert(finished.success);
+		assert(readline(outputPath) == body);
+		assert(!fileExists(metaPath));
+		std::remove(outputPath.c_str());
+	}
 
 	std::printf("test_pause_cancel_resumable: OK\n");
 	return 0;

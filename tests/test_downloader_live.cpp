@@ -21,10 +21,10 @@ std::string readFile(const std::string& path) {
 } // namespace
 
 int main() {
-    const std::string url = "https://raw.githubusercontent.com/nodejs/node/main/LICENSE";
+    const std::string url = "https://raw.githubusercontent.com/nodejs/node/v22.0.0/LICENSE";
     // The file's hash, known ahead of time (verified separately via curl+sha256sum).
     const std::string expectedSha256 =
-        "37110192cd7621a80510e2f2630ae08f0420f97257d4ae1c4d51c11261f1f4b7";
+        "93ec3cb5d12784b166516493aab287851c9c38e0f3717278780f837154f1bf77";
 
     dlm::SocketHttpClient httpClient;
     dlm::Downloader downloader(httpClient);
@@ -40,7 +40,7 @@ int main() {
 
     assert(result.success);
     assert(result.sha256 == expectedSha256);
-    assert(readFile(outputPath).size() == 154607);
+    assert(readFile(outputPath).size() == 129475);
 
     std::remove(outputPath.c_str());
 

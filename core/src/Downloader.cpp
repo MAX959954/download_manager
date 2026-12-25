@@ -43,6 +43,17 @@ bool verifySha256(DownloadResult& result, const std::string& outputPath,
     return true;
 }
 
+bool isAborted(const CancelToken* token) {
+    return token && token->shouldAbortTransfer();
+}
+
+// Why a download stopped before getting every byte.
+std::string interruptionError(const CancelToken* token, const std::string& firstError) {
+    if (token && token->isCancelled()) return "download cancelled";
+    if (token && token->isPaused()) return "download paused";
+    return firstError.empty() ? "download interrupted" : firstError;
+}
+
 } // namespace
 
 Downloader::Downloader(IHttpClient& httpClient) : httpClient_(httpClient) {}
@@ -289,10 +300,10 @@ DownloadResult Downloader::downloadParallel(const std::string& url,
         doneCv.wait(lock, [&] { return remaining.load() == 0; });
     } // ~ThreadPool() has already joined all threads
 
-    if (anyFailed) {
-        result.error = (cancelToken && cancelToken->isCancelled()) ? "download cancelled"
-                      : (cancelToken && cancelToken->isPaused())   ? "download paused"
-                                                                    : firstError;
+    // Ranges skipped because of a pause/cancel don't set anyFailed, so the
+    // byte count has to be checked too.
+    if (anyFailed || bytesDone.load() != totalSize) {
+        result.error = interruptionError(cancelToken, firstError);
         return result;
     }
 
@@ -341,6 +352,12 @@ DownloadResult Downloader::downloadResumable(const std::string& url,
         }
         WriteCallback discard = [](const char*, std::size_t) { return true; };
         const HttpResponse probe = httpClient_.perform(probeRequest, discard, cancelToken);
+        if (isAborted(cancelToken)) {
+            // An aborted probe says nothing about the server or the file:
+            // stop here and keep the existing meta file and data intact.
+            result.error = interruptionError(cancelToken, "");
+            return result;
+        }
 
         // 206 + the same size = the file on the server hasn't changed, resume.
         // 200 (If-Range didn't match) or a different size = the file changed —
@@ -354,6 +371,12 @@ DownloadResult Downloader::downloadResumable(const std::string& url,
         probeRequest.headers["Range"] = "bytes=0-0";
         WriteCallback discard = [](const char*, std::size_t) { return true; };
         const HttpResponse probe = httpClient_.perform(probeRequest, discard, cancelToken);
+        if (isAborted(cancelToken)) {
+            // An aborted probe says nothing about the server or the file:
+            // stop here and keep the existing meta file and data intact.
+            result.error = interruptionError(cancelToken, "");
+            return result;
+        }
 
         if (probe.statusCode != 206 || probe.contentRangeTotal <= 0) {
             MetaFile::remove(metaPath);
@@ -522,13 +545,13 @@ DownloadResult Downloader::downloadResumable(const std::string& url,
         doneCv.wait(lock, [&] { return remaining.load() == 0; });
     }
 
-    if (anyFailed) {
+    // Chunks skipped because of a pause/cancel don't set anyFailed, so the
+    // byte count has to be checked too.
+    if (anyFailed || bytesDone.load() != meta.totalSize) {
         // The meta file already reflects what's actually been downloaded —
         // the next downloadResumable() call will continue from exactly here.
         result.bytesWritten = bytesDone.load();
-        result.error = (cancelToken && cancelToken->isCancelled()) ? "download cancelled"
-                      : (cancelToken && cancelToken->isPaused())   ? "download paused"
-                                                                    : firstError;
+        result.error = interruptionError(cancelToken, firstError);
         return result;
     }
 

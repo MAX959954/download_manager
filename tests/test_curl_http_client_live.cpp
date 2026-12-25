@@ -33,8 +33,8 @@ int main() {
     dlm::Downloader downloader(client);
     const std::string outputPath = "test_curl_live_output.tmp";
     const dlm::DownloadResult result = downloader.downloadResumable(
-        "https://raw.githubusercontent.com/nodejs/node/main/LICENSE", outputPath, 20000, 4, nullptr, 3,
-        "37110192cd7621a80510e2f2630ae08f0420f97257d4ae1c4d51c11261f1f4b7");
+        "https://raw.githubusercontent.com/nodejs/node/v22.0.0/LICENSE", outputPath, 20000, 4, nullptr, 3,
+        "93ec3cb5d12784b166516493aab287851c9c38e0f3717278780f837154f1bf77");
 
     std::printf("downloadResumable: success=%d bytesWritten=%lld sha256=%s\n", result.success,
                  static_cast<long long>(result.bytesWritten), result.sha256.c_str());
