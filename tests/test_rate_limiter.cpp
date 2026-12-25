@@ -29,6 +29,18 @@ int main() {
         assert(dt < 0.1);
     }
 
+    // A block bigger than the bucket (one second's worth of tokens) must be
+    // let through in parts. It used to wait forever: the bucket can never
+    // hold 2500 tokens when its capacity is 1000.
+    {
+        dlm::RateLimiter small(1000);
+        const auto t0 = std::chrono::steady_clock::now();
+        small.acquire(2500); // 1000 from the initial supply + 1.5 s of refill
+        const auto dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        assert(dt > 1.3);
+        assert(dt < 5.0);
+    }
+
     std::printf("test_rate_limiter: OK\n");
     return 0;
 }
